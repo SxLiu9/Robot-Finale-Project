@@ -85,5 +85,6 @@ if __name__=="__main__":
     data=[np.loadtxt(OUT/f"turn_{p}.csv",delimiter=",",skiprows=1) for p in POLICIES]
     frames=[replay(data,k) for k in range(0,len(data[0]),2)]
     frames[0].save(ROOT/"tracking.gif",save_all=True,append_images=frames[1:],duration=160,loop=0,optimize=True)
-    replay(data,102).save(OUT/"scene.png")
     error_plot(data).save(OUT/"errors.png")
+    from report_plots import build
+    build()
