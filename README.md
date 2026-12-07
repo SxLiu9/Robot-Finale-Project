@@ -4,7 +4,7 @@ ECE 5240 final project. A holonomic ground robot carries the midterm pinhole cam
 
 The individual report is [`main.tex`](main.tex), compiled as [`main.pdf`](main.pdf). In Overleaf, set `main.tex` as the main file. It reads the figures in `results/`.
 
-[Technical report (PDF)](main.pdf) · [LaTeX](main.tex) · [Animated comparison (GIF)](tracking.gif) · [All 72 trials](results/trials.csv)
+[Technical report (PDF)](main.pdf) · [LaTeX](main.tex) · [Tracking video (MP4)](tracking.mp4) · [Animated comparison (GIF)](tracking.gif) · [All 72 trials](results/trials.csv)
 
 ![Paired replay of three policies](tracking.gif)
 
@@ -26,7 +26,7 @@ python build_report.py
 
 Each trial has 156 measurements, 0.2 s apart. Within a seed, all policies receive the same potential image noise at each time step. The scenarios vary target motion and occlusion. Each condition uses seeds 0 through 7. The nine seed-0 traces include pose, measurement availability, measured image-plane coordinates (metres), estimate, true position and error. Missing measurements are NaN. The aggregate table reports all-time ground-plane RMSE, availability, longest consecutive missed-sample duration and base travel.
 
-The replay shows every second observation of the turning case (seed 0), accelerated for viewing. The blue cross is the filter estimate, including predictions during gaps. The colored line connects the robot and target; the short green tick is the camera heading. The report frame of this trial is at 24.0 s, after the fixed sight line has met the box.
+`tracking.mp4` is the turning trial (seed 0) at 8 frames per second, encoded with H.264 and yuv420p, the same export used for the midterm video. `tracking.gif` shows every second observation of that trial. The blue cross is the filter estimate, including predictions during gaps. The colored line connects the robot and target; the short green tick is the camera heading. The report frame of this trial is at 24.0 s, after the fixed sight line has met the box.
 
 ## Provenance
 

@@ -1,5 +1,8 @@
 """Create report figures and a narrated-by-caption replay from recorded data."""
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from simulate import OUT, POLICIES
@@ -81,10 +84,28 @@ def error_plot(data):
     return im
 
 
+def write_mp4(frames, path, fps):
+    """H.264 MP4, same codec settings as the midterm pt_motion.mp4."""
+    if shutil.which("ffmpeg") is None:
+        raise RuntimeError("ffmpeg is required to write the MP4")
+    path = Path(path)
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        for i, frame in enumerate(frames):
+            frame.save(folder / f"frame_{i:04d}.png")
+        subprocess.run(
+            ["ffmpeg", "-y", "-framerate", str(fps), "-i", str(folder / "frame_%04d.png"),
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+
+
 if __name__=="__main__":
     data=[np.loadtxt(OUT/f"turn_{p}.csv",delimiter=",",skiprows=1) for p in POLICIES]
     frames=[replay(data,k) for k in range(0,len(data[0]),2)]
     frames[0].save(ROOT/"tracking.gif",save_all=True,append_images=frames[1:],duration=160,loop=0,optimize=True)
+    # Full trial at 8 fps. The GIF keeps every second sample for a shorter preview.
+    write_mp4([replay(data,k) for k in range(len(data[0]))], ROOT/"tracking.mp4", fps=8)
     error_plot(data).save(OUT/"errors.png")
     from report_plots import build
     build()
