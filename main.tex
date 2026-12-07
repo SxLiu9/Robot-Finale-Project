@@ -1,0 +1,384 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,graphicx,booktabs,setspace,url,caption,placeins}
+\captionsetup{font=small,skip=4pt}
+\onehalfspacing
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.35em}
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\floatsep}{8pt plus 2pt minus 2pt}
+\setlength{\intextsep}{8pt plus 2pt minus 2pt}
+\urlstyle{same}
+
+\begin{document}
+\begin{titlepage}
+\centering
+\vspace*{1.4in}
+{\Large Cornell University\par}
+\vspace{0.25in}
+{\large ECE 5240 \textbullet\ Robot Perception\par}
+\vspace{0.8in}
+{\LARGE\bfseries Active Visual Tracking with a Mobile Pan/Tilt Camera\par}
+\vspace{0.5in}
+{\Large Sixiang Liu\par}
+\vfill
+{\large December 2026\par}
+\end{titlepage}
+
+\begin{abstract}
+An opaque obstacle and a finite image rectangle give a pan/tilt camera two ways to lose a ground target. This report attaches that pinhole camera to a holonomic mobile base, estimates the target with a constant-velocity extended Kalman filter, and chooses the base velocity by scoring predicted visibility, range, and image centering over a short horizon. Differentiation of the projection shows that camera translation and rotation both move the image, while only a change in the camera center moves the sight line off the obstacle. On the optical axis, motion along the ray drops out of the image velocity. Across eight paired noise trials with a turning target, the mobile policy kept every observation and reached 0.079~m mean position RMSE. A stationary feedback gimbal kept 69.9\% of the observations and reached 1.129~m RMSE. The mobile base traveled 24.6~m on average. The comparison uses a known obstacle map, a known camera pose, and a single point target.
+\end{abstract}
+
+\section{Introduction and Theory/Methods}
+\subsection{Tracking objective}
+The sensor can lose a target in two geometrically different ways. The image of the target can leave the finite image rectangle, or an obstacle can cut the segment from the camera center to the target. A gimbal can correct the first failure by rotating the optical axis. It cannot correct the second while the camera center stays fixed, because rotation does not move that segment. This report asks whether translating the camera, in addition to aiming it, reduces tracking error when a ground target passes an opaque box.
+
+The objective is tracking, one of the active-perception objectives in the final-project assignment~\cite{assignment}. The midterm project built the pinhole projection, the rectangular field of view, and the line-of-sight test~\cite{midterm}. The final simulation keeps that sensor and adds a moving base, a causal estimator, and a viewpoint policy. Performance is the ground-plane position error of the estimate, including the samples for which the camera returns no measurement, together with the fraction of samples that do return one.
+
+\subsection{Robot motion}
+The platform is a holonomic ground robot. Its horizontal position is \(b_k\in\mathbb{R}^2\), and the camera is mounted at a fixed height of \(2.4\,\mathrm{m}\), so the camera center is \(C_k=(b_k,2.4)\). Wheel slip and nonholonomic rolling constraints are outside the model. The commanded horizontal velocity \(u_k\) is held for one sample of length \(\Delta t=0.2\,\mathrm{s}\),
+\begin{equation}
+b_{k+1}=b_k+\Delta t\,u_k.
+\label{eq:base}
+\end{equation}
+The admissible velocities are the origin and the eight compass directions at \(1.6\,\mathrm{m/s}\). The base center must remain inside \(|b_x|\le 15\,\mathrm{m}\) and \(|b_y|\le 9\,\mathrm{m}\).
+
+Pan \(\psi\) and tilt \(\phi\) are the gimbal coordinates. Pan is a rotation about the world vertical; tilt is a rotation about the pan-rotated body \(x\) axis. Each axis is rate limited, at \(60^\circ/\mathrm{s}\) in pan and \(35^\circ/\mathrm{s}\) in tilt. A desired angle is therefore not reached in one sample unless the wrapped error already lies inside the slew limit. Equation~\eqref{eq:base} and these rate limits are the actuator model: position is the discrete integral of the commanded velocity, and the gimbal cannot jump.
+
+The environment enters the robot model through one static box,
+\begin{equation}
+\mathcal{B}=[-1.4,1.4]\times[-0.8,1.2]\times[0,3]\ \mathrm{m}.
+\label{eq:box}
+\end{equation}
+A candidate segment at a height of \(0.5\,\mathrm{m}\) is rejected when it meets \(\mathcal{B}\) expanded by \(0.35\,\mathrm{m}\) in \(x\) and \(y\). The same solid that limits where the base may go is the solid that can hide the target. The two tests use different margins because the robot test is a footprint clearance and the sensor test, defined below, is a grazing ray.
+
+\subsection{Target}
+The target is a point on the known ground plane \(z=0\). The simulator integrates one of three horizontal paths. All three share
+\[
+x(t)=-9+0.57t,
+\]
+with \(t\) in seconds from \(0\) to \(31\). The clear and box paths hold \(y=3\). The turning path adds a lateral oscillation,
+\begin{equation}
+y(t)=3+1.3\sin(0.38t).
+\label{eq:turn}
+\end{equation}
+Its lateral speed has amplitude \(0.494\,\mathrm{m/s}\) and its lateral acceleration has amplitude \(0.188\,\mathrm{m/s}^2\).
+
+The filter does not receive this path. It starts from the prior \((-9.25, 3.25)\,\mathrm{m}\) and zero velocity, and it then uses image measurements and the known camera pose. The controller receives the resulting estimate and the map of \(\mathcal{B}\). True positions are used only to generate the image and to score error. That split is what makes an error available during an outage, when the estimator is predicting.
+
+\subsection{Measurement, field of view, and occlusion}
+Let \(R\) be the camera-to-world rotation \(R=R_z(\psi)R_x(\phi)\), and let \(q=R^{T}(X-C)\) be the target in the camera frame. The optical axis is the camera \(z\) axis. The positive-depth pinhole model, with focal length \(f=20\,\mathrm{mm}\), maps a point in front of the camera to image-plane coordinates in metres~\cite{hartley},
+\begin{equation}
+h(q)=f\begin{pmatrix}q_x/q_z\\ q_y/q_z\end{pmatrix}.
+\label{eq:pinhole}
+\end{equation}
+The image rectangle is \(36\times 24\,\mathrm{mm}\), so a point in front of the camera lies in the field of view when \(|h_x|\le 18\,\mathrm{mm}\) and \(|h_y|\le 12\,\mathrm{mm}\). Those limits are angles of the lens and the sensor, not of the particular target. The horizontal and vertical half-angles are
+\begin{equation}
+\alpha_x=\arctan\!\left(\frac{0.018}{0.020}\right)=41.99^\circ,
+\qquad
+\alpha_y=\arctan\!\left(\frac{0.012}{0.020}\right)=30.96^\circ.
+\label{eq:fov}
+\end{equation}
+A point outside this angular wedge is not a measurement, regardless of how bright or how close it is. The rectangle is the field-of-view model.
+
+Availability also requires an unobstructed sight line. Let \(\eta(C,X,R)\in\{0,1\}\) be \(1\) only when \(q_z>0\), \(h(q)\) lies in the rectangle, and the open segment from \(C\) to \(X\) misses the closed box \(\mathcal{B}\). A grazing intersection counts as a hit, so a ray that merely touches an edge is unavailable. When \(\eta=1\), the simulator adds independent Gaussian noise of standard deviation \(0.2\,\mathrm{mm}\) on each image coordinate. When \(\eta=0\), the filter receives no innovation. The noise law itself does not depend on range or on the box. The environment changes the measurement by removing it.
+
+\subsection{What the model captures}
+\label{sec:properties}
+The assignment asks for an account of why this model has the robot and sensor properties it is meant to have, and why the simulated measurements depend on robot state, environment, and target characteristics~\cite{assignment}. Both claims can be read from the equations above.
+
+The robot properties are the discrete kinematics and the two actuator constraints. Iterating~\eqref{eq:base} gives \(b_k=b_0+\Delta t\sum_{i<k}u_i\), so every horizontal displacement is produced by the commanded velocity and by nothing else. Each \(u_i\) is either zero or a vector of length \(1.6\,\mathrm{m/s}\), so the simulated base speed cannot exceed that value. The gimbal update clips the wrapped angular error to the product of the axis rate limit and \(\Delta t\), so pan and tilt are Lipschitz in time at those rates. Together these are the properties of a bounded-speed planar vehicle carrying a rate-limited head. The model omits inertia: a new velocity is reached at the next sample.
+
+The sensor properties are the projective camera and its finite aperture. Equation~\eqref{eq:pinhole} is the standard pinhole: image position is focal length times the tangent of the angle off the optical axis, and points with \(q_z\le 0\) are undefined. Equation~\eqref{eq:fov} converts the physical sensor size and focal length into a fixed angular field of view. Neither angle depends on where the robot stands. Occlusion is a separate predicate on the segment \(CX\), so a point can lie inside the angular field of view and still produce no measurement.
+
+\subsection{Dependencies on state, environment, and the target}
+\label{sec:dependencies}
+The image coordinate \(h\) is a function of the camera center \(C\), the orientation \(R(\psi,\phi)\), and the target point \(X\). It is not a function of velocity. Velocity enters one step later, and it enters the image rate immediately.
+
+Position and orientation act on different objects. Substituting \(q=R^{T}(X-C)\) into~\eqref{eq:pinhole} shows that a change in \(C\) changes \(q\), and therefore changes \(h\), even if the gimbal is held fixed. The same change moves the geometric segment used by \(\eta\). A change in \(R\) also changes \(q\), which is how pan and tilt bring a target back into the rectangle. The segment from \(C\) to \(X\) does not contain \(R\). At a fixed center, a blocked ray stays blocked at every gimbal angle. Figure~\ref{fig:geometry} is that distinction. This is why a stationary gimbal and a mobile camera are different sensors even when both can center the image.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{results/geometry.png}
+\caption{Schematic, not a trial frame. The left camera center leaves the sight line through the obstacle at every orientation. Translating the center moves the segment off the obstacle. The target is the coral point.}
+\label{fig:geometry}
+\end{figure}
+
+Velocity is visible in the time derivative. Differentiate \(q\) in the moving camera frame. With camera-frame angular velocity \(\omega_C\),
+\begin{equation}
+\dot q=R^{T}(v_X-v_C)-\omega_C\times q,
+\label{eq:qdot}
+\end{equation}
+and the chain rule through~\eqref{eq:pinhole} gives the image velocity
+\begin{equation}
+\dot h_i=f\frac{q_z\dot q_i-q_i\dot q_z}{q_z^2},\qquad i\in\{x,y\}.
+\label{eq:hdot}
+\end{equation}
+Here \(v_C=(\dot b,0)\) is the linear velocity of the camera and \(v_X\) is the target velocity. The angular velocity is the gimbal rate expressed in the camera frame,
+\[
+\omega_C=R^{T}\!\left(\dot\psi\,e_z+\dot\phi\,R_z(\psi)\,e_x\right).
+\]
+Equation~\eqref{eq:hdot} is the interaction matrix of image-based visual servoing, evaluated on a point feature~\cite{chaumette}. The simulation checks it directly. A centered difference with step \(10^{-5}\,\mathrm{s}\), taken while the target translates, the base translates, and both gimbal axes slew, matches~\eqref{eq:qdot}--\eqref{eq:hdot} with a maximum absolute residual of \(4.01\times 10^{-13}\,\mathrm{m/s}\) at the tested pose. The discrete simulation then makes the next measurement depend on velocity through~\eqref{eq:base} and the slew map: \(u_k\) and the angular rates choose \(C_{k+1}\) and \(R_{k+1}\), and \(h\) is evaluated there.
+
+On the optical axis the same derivative simplifies by inspection. Set \(q_x=q_y=0\). The terms that multiply \(\dot q_z\) vanish, and \(\dot h_i=f\dot q_i/q_z\). Motion along the ray produces no first-order image motion when the target is centered. Transverse motion is scaled by \(f/q_z\). A fixed image-plane noise of standard deviation \(\sigma\) therefore corresponds to a transverse world scale of about \(\sigma q_z/f\), which grows with depth. Section~\ref{sec:results} compares that scale with the clear-space tracking error. The scale is a local sensitivity, not a claim that the filter error equals \(\sigma q_z/f\).
+
+The environment enters through \(\mathcal{B}\) in two places, as required for a condition that affects both the robot and the sensor. The footprint test uses an expanded copy of \(\mathcal{B}\) to reject base motion. The availability bit \(\eta\) uses \(\mathcal{B}\) itself to reject measurements. No other environmental field is modeled: illumination, motion blur, and atmospheric attenuation are absent, and \(\sigma\) does not grow with range. The dependence that the trials can show is therefore the binary one. Either the segment misses \(\mathcal{B}\) and the image is formed, or the segment meets \(\mathcal{B}\) and the filter predicts.
+
+The target enters as a point \(X=(x,y,0)\). The zero height is a target characteristic, not only a simulator convenience. The filter's measurement Jacobian is the derivative of \(h(x,y,0)\) with respect to \((x,y)\), with two explicit zero columns for velocity. A target above the plane would change \(q\) and that Jacobian. The horizontal motion is the other characteristic. It appears as \(v_X\) in~\eqref{eq:qdot}, and the turning law~\eqref{eq:turn} is the case in which \(v_X\) is not constant. The filter, defined next, assumes that it is.
+
+\subsection{Estimator}
+The filter state is planar position and velocity, in the order \(x,y,v_x,v_y\)~\cite{welch,thrun}. Between images it is a constant-velocity model. With \(I\) the \(2\times 2\) identity,
+\[
+F=\begin{bmatrix}I&\Delta t\,I\\0&I\end{bmatrix},
+\qquad
+G=\begin{bmatrix}\tfrac{1}{2}\Delta t^2 I\\ \Delta t\,I\end{bmatrix},
+\qquad
+\hat x^{-}=F\hat x,
+\qquad
+P^{-}=FPF^{T}+G Q_a G^{T}.
+\]
+The process model treats per-step acceleration as independent across axes with standard deviation \(0.8\,\mathrm{m/s}^2\), so \(Q_a=(0.8)^2 I\). That standard deviation is several times the \(0.188\,\mathrm{m/s}^2\) acceleration of~\eqref{eq:turn}, which matters when the results are read: once the target stays visible, the turning path is not a large excitation relative to the process noise.
+
+On a visible sample the measurement matrix \(H\) contains the two world-position columns of the pinhole Jacobian and zeros in the velocity columns. The innovation is the difference between the noisy image and \(h\) at the predicted ground point. The covariance uses the Joseph update,
+\[
+K=P^{-}H^{T}(HP^{-}H^{T}+R)^{-1},
+\quad
+\hat x=\hat x^{-}+K(z-h),
+\quad
+P=(I-KH)P^{-}(I-KH)^{T}+KRK^{T},
+\]
+with \(R=\sigma^2 I\) and \(\sigma=0.2\,\mathrm{mm}\). A missing sample skips this update and keeps the prediction. The prior covariance is the identity in the corresponding units.
+
+One image cannot observe velocity, because those columns of \(H\) are zero. Position is locally observable from one image when the camera looks down onto the plane: the ray then meets \(z=0\) in a single point, and the \(2\times 2\) ground-plane block of the Jacobian has rank two. At every saved pose in the trials for which the target was in front of the camera, that block was full rank. Its gain is larger at the shorter standoff used by the mobile policy, which is the \(f/q_z\) factor again. Velocity becomes observable only across successive visible samples. During an outage the covariance grows by the process-noise recursion, and the position error grows with the velocity error that the filter happened to carry into the gap.
+
+\subsection{Viewpoint selection}
+The mobile policy minimizes a surrogate, not the RMSE used later as the tracking metric. At each sample it propagates the current estimate to horizons of \(0.6\), \(1.2\), and \(1.8\,\mathrm{s}\). For each of the nine velocities it rejects any horizon that leaves the workspace or meets the expanded obstacle. Surviving candidates are aimed at the forecast point with the slew limit applied, and the camera is tested with the same \(\eta\) the simulator will use. The score, summed over the three horizons, is
+\begin{equation}
+\ell=12m+0.15(d-4)^2+c+0.03\|u\|^2.
+\label{eq:cost}
+\end{equation}
+The bit \(m\) is \(1\) when the forecast view is missing. The range \(d\) is the horizontal distance in metres, and the preferred value of \(4\,\mathrm{m}\) is a design choice that trades proximity against standoff. The centering term \(c\) is the sum of squared image coordinates normalized by the half-width and half-height of the sensor, and it is set to zero when the forecast is missing. The policy executes only the first \(0.2\,\mathrm{s}\) of the minimizing velocity, then repeats. After the base moves, the gimbal slews toward the one-step predicted target.
+
+The weights are not the solution of an optimal-control problem. The horizon is short, the forecast is a single constant-velocity point, and the action set is discrete. The claim in the results is comparative: among this policy, a fixed feedback gimbal, and an open-loop scan, allowing the base to move improves visibility and RMSE on the paths that were simulated.
+
+\section{Procedure}
+\subsection{Information in the closed loop}
+Figure~\ref{fig:loop} is the simulation order. The target path is integrated in the simulator. The camera model converts the true point, the current pose, and the box into either a noisy image coordinate or a missing sample. The filter updates or predicts. The mobile policy then scores velocities from the estimate and the map, and the gimbal policy slews toward the one-step prediction. The new pose is the camera used at the next sample. Ground truth is not an input to the filter or the policy. It is used to form the image and to compute the logged error.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.96\linewidth]{results/loop.png}
+\caption{One control cycle. The return arrow is the camera pose. The target block is open-loop motion, not a copy of the estimate.}
+\label{fig:loop}
+\end{figure}
+
+The sample period is \(0.2\,\mathrm{s}\), so the loop runs at \(5\,\mathrm{Hz}\). At step \(k=0,1,\ldots,155\), the clock is \(t=k\Delta t\). The order inside the step is fixed, and a reimplementation has to keep it if it is to match the logs.
+
+\begin{enumerate}
+\item Place the target on the selected path. Evaluate the pinhole model, the field-of-view test, and the segment test at the current base and gimbal angles. If the sample is available, add the noise draw for this \((k,\mathrm{seed})\) to the image coordinate.
+\item Update the filter if the sample is available. If it is not, keep the prediction. Record time, truth, estimate, base, pan, tilt, availability, image coordinate, position error, and the planar position standard deviation \(\sqrt{\mathrm{tr}\,P_{xy}}\).
+\item If the policy is mobile, score the nine velocities over the three horizons and apply the first \(0.2\,\mathrm{s}\) of the winner. The fixed policies leave the base at its initial position.
+\item Aim the gimbal, apply the slew limit, and propagate the filter with \(F\) and \(Q_a\). The scan policy replaces the aim point by the open-loop command in Section~\ref{sec:policies}.
+\end{enumerate}
+
+The aim that centers a ground point \((x,y)\) from a base \(b\), with \(\Delta=(x,y)-b\) and camera height \(H=2.4\,\mathrm{m}\), is
+\begin{equation}
+\psi^{\star}=\operatorname{atan2}(\Delta_x,-\Delta_y),
+\qquad
+\phi^{\star}=\pi/2+\operatorname{atan2}\!\left(H,\|\Delta\|\right).
+\label{eq:aim}
+\end{equation}
+Substituting a centered target into~\eqref{eq:pinhole} recovers the principal point to numerical error. The command that is actually applied is~\eqref{eq:aim} after the wrapped error has been clipped to the slew limit.
+
+\subsection{Numerical values}
+Table~\ref{tab:params} collects the constants a reimplementation needs. The noise draws are the only randomness. They come from a NumPy Generator seeded by the trial index, and the \(156\times 2\) normal array is drawn before the loop. Draws that belong to unavailable samples are still consumed, so the time index of the noise stays aligned across policies.
+
+\begin{table}[t]
+\centering
+\caption{Constants used in every trial.}
+\label{tab:params}
+\small
+\begin{tabular}{lll}
+\toprule
+Quantity & Symbol or name & Value \\
+\midrule
+Sample interval and count & \(\Delta t\), \(N\) & \(0.2\,\mathrm{s}\), \(156\) \\
+Camera height and speed set & \(H\), \(\|u\|\) & \(2.4\,\mathrm{m}\); \(0\) or \(1.6\,\mathrm{m/s}\) \\
+Workspace & \(b\) & \(|b_x|\le 15\), \(|b_y|\le 9\,\mathrm{m}\) \\
+Slew limits & pan, tilt & \(60^\circ/\mathrm{s}\), \(35^\circ/\mathrm{s}\) \\
+Obstacle and clearance & \(\mathcal{B}\) & \eqref{eq:box}; \(0.35\,\mathrm{m}\) in \(x,y\) \\
+Lens and sensor & \(f\), image & \(20\,\mathrm{mm}\); \(36\times 24\,\mathrm{mm}\) \\
+Image noise & \(\sigma\) & \(0.2\,\mathrm{mm}\), independent \\
+Acceleration model & \(\sigma_a\) & \(0.8\,\mathrm{m/s}^2\) \\
+Prior mean and covariance & \(\hat x_0\), \(P_0\) & \((-9.25,3.25,0,0)\), \(I_4\) \\
+Initial base and aim point & \(b_0\) & \((-9,-3.5)\,\mathrm{m}\) aimed at \((-9,3)\) \\
+Horizons and preferred range & --- & \(0.6,1.2,1.8\,\mathrm{s}\); \(4\,\mathrm{m}\) \\
+Cost weights & \(m,d,c,\|u\|^2\) & \(12\), \(0.15\), \(1\), \(0.03\) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Scenarios, policies, and the paired design}
+\label{sec:policies}
+Three scenarios separate the dependencies in Section~\ref{sec:dependencies}. Clear space uses the straight path and no box, so a lost sample is outside the image rectangle or behind the camera. The box scenario adds \(\mathcal{B}\) on that same path, so the difference from clear space is the obstacle. The turning scenario keeps \(\mathcal{B}\) and replaces the path by~\eqref{eq:turn}, so the difference from the box scenario is the target motion.
+
+Three policies share the initial base, the initial aim, the prior, and the rate limits. The scan holds the base fixed and commands
+\[
+(\psi,\phi)=(\psi_0,\phi_0)+\big(35^\circ,8^\circ\big)\sin\!\big(2\pi(t+\Delta t)/12\big),
+\]
+where \((\psi_0,\phi_0)\) is~\eqref{eq:aim} at the initial aim point. The sinusoid is evaluated at the upcoming sample, which is the command the integrator will hold over the next interval. The gimbal holds the base fixed and uses~\eqref{eq:aim} on the one-step predicted target. The mobile policy adds the velocity choice~\eqref{eq:cost} and then uses the same gimbal rule. Scan against gimbal isolates feedback aiming. Gimbal against mobile isolates translation. All three policies use the same filter, so a difference in RMSE is not a difference in the estimator's equations.
+
+Each scenario uses seeds \(0\) through \(7\). Inside a seed the three policies are offered the same noise array. The resulting \(72\) trials are paired by construction: a difference between policies at a fixed seed is not a difference in the noise sequence.
+
+\subsection{Metrics and the comparison}
+Availability is the fraction of the \(156\) samples with \(\eta=1\). The gap is the longest run of unavailable samples, multiplied by \(\Delta t\). Position RMSE is the square root of the mean squared horizontal error over all \(156\) samples, including outages. Travel is the sum of the horizontal step lengths. For each scenario and policy the report gives the mean of each metric over the eight seeds. Where the metric varies, it also gives the sample standard deviation with seven degrees of freedom.
+
+The planned comparison of RMSE is paired. For each seed let \(\delta\) be the fixed-gimbal RMSE minus the mobile RMSE. The reported \(t\) statistic is \(\bar\delta/(s_\delta/\sqrt{8})\), referred to a two-sided Student distribution with \(7\) degrees of freedom. Because a single outage can make the eight differences uneven, the report also counts the pairs in which the mobile RMSE is smaller. Under an assumption that either policy is equally likely to be smaller, the two-sided probability of an \(8\)--\(0\) split is \(2/256=0.0078\). These tests describe the eight noise draws on these three paths. They do not extend, by themselves, to other maps or other target motions.
+
+\subsection{Reproduction and the derivative check}
+\label{sec:verify}
+The Python source and the archived trial tables are in the project repository~\cite{implementation}. From the repository root, with Python~3.11 or later,
+\begin{spacing}{1}
+\begin{verbatim}
+python -m pip install -r requirements.txt
+python simulate.py
+python verify.py
+python figures.py
+\end{verbatim}
+\end{spacing}
+\texttt{simulate.py} writes \texttt{results/trials.csv} and the nine seed-0 traces. A trace stores the columns listed in step~2 of the loop; a missing image coordinate is \texttt{NaN}. \texttt{figures.py} writes the animation of the turning trial and the figures in this report. \texttt{verify.py} reruns all \(72\) trials, checks them against the archive, and checks the speed limit, the slew limit, footprint clearance, and the rule that the stored image coordinate is finite exactly on the available samples.
+
+The derivative check uses the centered step \(10^{-5}\,\mathrm{s}\) described under~\eqref{eq:hdot}. The maximum absolute component residual on that pose is \(4.01\times 10^{-13}\,\mathrm{m/s}\).
+
+\section{Results}
+\label{sec:results}
+\subsection{Availability and position error}
+Table~\ref{tab:results} is the eight-seed mean of each metric. Availability and the longest gap were identical across the eight seeds. The \(0.2\,\mathrm{mm}\) image noise moves the estimate, and a feedback aim could in principle move enough to change a grazing ray, but on these paths it did not change either recorded metric. RMSE and, for the mobile policy, travel do vary across seeds. The table therefore reports a sample standard deviation only for those two columns.
+
+\begin{table}[t]
+\centering
+\caption{Eight-trial means. RMSE and travel include the sample standard deviation. Availability and gap were identical across the eight seeds.}
+\label{tab:results}
+\small
+\begin{tabular}{llrrrr}
+\toprule
+Scenario & Policy & Visible & Gap (s) & RMSE (m) & Travel (m) \\
+\midrule
+clear & scan & 43.6\% & 8.4 & \(0.910\pm 0.305\) & 0 \\
+clear & gimbal & 100\% & 0 & \(0.302\pm 0.036\) & 0 \\
+clear & mobile & 100\% & 0 & \(0.080\pm 0.008\) & \(22.2\pm 2.0\) \\
+box & scan & 31.4\% & 19.2 & \(1.740\pm 0.780\) & 0 \\
+box & gimbal & 59.6\% & 12.6 & \(1.476\pm 0.878\) & 0 \\
+box & mobile & 100\% & 0 & \(0.079\pm 0.009\) & \(23.8\pm 0.5\) \\
+turn & scan & 41.0\% & 9.4 & \(3.329\pm 1.265\) & 0 \\
+turn & gimbal & 69.9\% & 9.4 & \(1.129\pm 0.529\) & 0 \\
+turn & mobile & 100\% & 0 & \(0.079\pm 0.009\) & \(24.6\pm 0.9\) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In clear space the feedback gimbal already holds every sample. The scan does not: with no obstacle anywhere in the scene, the open-loop pan still leaves the target outside the rectangle for a stretch of \(8.4\,\mathrm{s}\), and only \(43.6\%\) of samples survive. That contrast is the field-of-view dependence on orientation, isolated from occlusion. Both feedback policies then observe the entire trial, and the mobile policy reduces mean RMSE from \(0.302\,\mathrm{m}\) to \(0.080\,\mathrm{m}\). The fixed camera's mean slant range on the straight path is \(11.8\,\mathrm{m}\). In the seed-0 mobile run the mean slant range is \(4.93\,\mathrm{m}\). The one-axis scales \(\sigma q_z/f\) at those depths are \(0.118\,\mathrm{m}\) and \(0.049\,\mathrm{m}\). The achieved RMSE values sit above those scales, so image noise alone does not account for the error, but the policy that stands closer is the policy with the smaller error, which is the direction~\eqref{eq:hdot} predicts. The mobile mean absolute deviation from the \(4\,\mathrm{m}\) range in the cost was \(0.26\,\mathrm{m}\) on the seed-0 turning run, so the range term is doing the job it was given.
+
+Adding the box on the same straight path drops the fixed gimbal from full availability to \(59.6\%\). In the seed-0 trace the outage is a single interval from \(18.6\,\mathrm{s}\) through \(31.0\,\mathrm{s}\). The scan's longest outage on that path is \(19.2\,\mathrm{s}\). The mobile policy remains at \(100\%\). The turning path moves the fixed gimbal's outage later, from \(21.8\,\mathrm{s}\) through \(31.0\,\mathrm{s}\), and raises availability from \(59.6\%\) to \(69.9\%\). Changing the target motion changes when the fixed sight line meets the box. It does not restore the line of sight. The mobile policy again keeps every sample.
+
+The mobile RMSE is \(0.080\), \(0.079\), and \(0.079\,\mathrm{m}\) on the three scenarios. The extra acceleration in~\eqref{eq:turn} does not appear as an increase in mobile error. That is consistent with an acceleration amplitude of \(0.188\,\mathrm{m/s}^2\) under a process model whose acceleration standard deviation is \(0.8\,\mathrm{m/s}^2\), and with the fact that this policy never has to predict through an outage. The fixed-gimbal RMSE moves from \(0.302\,\mathrm{m}\) in clear space to \(1.476\,\mathrm{m}\) behind the box and \(1.129\,\mathrm{m}\) on the turning path. Those increases track the outages, not the change from a straight path to a turning one: the turning path is the easier of the two occluded paths for the fixed camera, because the outage is shorter.
+
+Table~\ref{tab:paired} converts the paired RMSE differences into a \(t\) statistic and a sign count. The mobile RMSE is smaller in all eight seeds of every scenario. The mean reduction is \(0.222\,\mathrm{m}\) in clear space, where both policies are fully visible, and about \(1\,\mathrm{m}\) or more once the box is present. The box differences are uneven, from a fixed-gimbal RMSE of \(0.179\,\mathrm{m}\) in one seed to \(2.57\,\mathrm{m}\) in another, even though every seed has the same availability. The estimate that the filter carries into a common outage is not common. The \(t\) approximation is therefore rougher for the box than for clear space. The sign count does not use that approximation, and it is \(8\)--\(0\) in each scenario.
+
+\begin{table}[t]
+\centering
+\caption{Paired RMSE reduction, fixed gimbal minus mobile, over eight seeds. The \(p\)-value is two-sided with \(7\) degrees of freedom.}
+\label{tab:paired}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+Scenario & Mean (m) & SD (m) & \(t\) & \(p\) \\
+\midrule
+clear & 0.222 & 0.030 & 20.95 & \(1.4\times 10^{-7}\) \\
+box & 1.396 & 0.876 & 4.51 & 0.0028 \\
+turn & 1.050 & 0.525 & 5.65 & \(7.7\times 10^{-4}\) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Travel is the cost of the mobile result. The mean distance is \(22.2\,\mathrm{m}\) in clear space, \(23.8\,\mathrm{m}\) with the box, and \(24.6\,\mathrm{m}\) on the turning path. Over \(31\,\mathrm{s}\) at \(1.6\,\mathrm{m/s}\) the longest feasible path in the action set is \(49.6\,\mathrm{m}\), so the policy uses about half of the speed it is allowed. Travel varies more in clear space (sample SD \(2.0\,\mathrm{m}\)) than along the box, where the obstacle removes some of the candidate paths.
+
+\FloatBarrier
+\subsection{Where the error accumulates}
+Figure~\ref{fig:errors} shows the seed-0 position error. The shaded band is the fixed-gimbal outage. It is not a mark of every policy's outage: the scan loses the target earlier, and the mobile policy has no outage to mark.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{results/errors_cases.png}
+\caption{Seed-0 position error. The band marks the fixed-gimbal outage, from \(18.6\,\mathrm{s}\) to \(31\,\mathrm{s}\) behind the box and from \(21.8\,\mathrm{s}\) to \(31\,\mathrm{s}\) on the turning path. Clear space has no such outage.}
+\label{fig:errors}
+\end{figure}
+
+In clear space the gimbal and mobile errors stay below about \(1\,\mathrm{m}\), with the mobile trace lower, while the scan climbs whenever its pan carries the target out of the rectangle and falls when the target re-enters. Behind the box, and again on the turning path, the fixed-gimbal error stays small until the band and then grows almost linearly. In the seed-0 turning trial, \(98\%\) of the fixed gimbal's squared position error lies inside that band. On the samples that are still visible, the same trial has a gimbal RMSE of \(0.254\,\mathrm{m}\) and a mobile RMSE of \(0.079\,\mathrm{m}\). Translation therefore does two different things in the log. It removes the outage that dominates the squared error, and it also lowers the error during the samples both policies can see, which is the range effect already measured in clear space.
+
+Figure~\ref{fig:scene} is the turning trial at \(24.0\,\mathrm{s}\), which is \(2.2\,\mathrm{s}\) after the fixed sight line meets the box. The scan and gimbal segments pass through the obstacle, and their estimates have walked away from the target along the velocity they held at the last update. The mobile camera has crossed to the target side of the box. Its sight line does not meet the obstacle, and the estimate sits on the target. The same frame is in the project animation, which replays this seed with availability and instantaneous error. The frame is the one that shows the occlusion. An earlier frame, near \(20\,\mathrm{s}\), still has all three policies in view and does not show the failure the controller is there to avoid.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{results/scene.png}
+\caption{Turning trial, seed 0, at \(24.0\,\mathrm{s}\). A dashed segment meets the box. The mobile segment does not. The cross is the estimate, and the short teal tick is the optical axis projected onto the ground.}
+\label{fig:scene}
+\end{figure}
+
+\FloatBarrier
+\subsection{Covariance and the image plane}
+Figure~\ref{fig:sigma} is the filter's own uncertainty for the same turning trial. The plotted quantity is \(\sqrt{\mathrm{tr}\,P_{xy}}\). While the fixed gimbal is still receiving images, the bound stays near half a metre: \(0.47\,\mathrm{m}\) at the last visible sample, \(t=21.6\,\mathrm{s}\), where the position error is \(0.53\,\mathrm{m}\). At \(t=31\,\mathrm{s}\) the bound is \(9.81\,\mathrm{m}\) and the error is \(3.64\,\mathrm{m}\). The scan produces the same rise over its own earlier gaps, and the bound falls when an image returns, which is the Joseph update cutting the covariance. From \(21.8\,\mathrm{s}\) onward the scan and the gimbal are both predicting, and their bounds grow together under the same \(Q_a\). The mobile bound stays between \(0.076\,\mathrm{m}\) and \(0.22\,\mathrm{m}\) for the whole trial. This is the estimator half of the outage story: a missing \(\eta\) does not only withhold a correction, it hands the covariance recursion nothing but process noise.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.90\linewidth]{results/uncertainty.png}
+\caption{Seed-0 turning trial. The band is the fixed-gimbal outage. The plotted bound is the square root of the trace of the position covariance.}
+\label{fig:sigma}
+\end{figure}
+
+Figure~\ref{fig:image} separates a field-of-view loss from an occlusion. In clear space the scan's retained images lie against the left edge of the \(36\,\mathrm{mm}\) sensor. The farthest retained \(u\) is \(-17.7\,\mathrm{mm}\), just inside the \(18\,\mathrm{mm}\) half-width. Of the \(88\) unavailable samples, \(74\) are in front of the camera but outside the rectangle and \(14\) are behind the camera. The scan trajectory does not depend on the noise, so this split is the same in every clear-space seed. On the turning path the fixed gimbal's retained images lie within \(0.69\,\mathrm{mm}\) of the principal point. The target is centered when the measurements stop. The outage is the segment test, not the rectangle. The mobile policy also keeps the image near the principal point, within \(1.06\,\mathrm{mm}\) on this trial, so the mobile advantage in Table~\ref{tab:results} is not a better-centered image. Both feedback laws use~\eqref{eq:aim}. The mobile law additionally moves \(C\).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{results/image_plane.png}
+\caption{Retained image coordinates. The rectangle is the field of view. Clear-space scan samples accumulate on the left edge. The turning-path gimbal remains centered, and the later missing samples are occlusions.}
+\label{fig:image}
+\end{figure}
+
+\FloatBarrier
+\subsection{Sources of error}
+The dominant source of fixed-camera error is open-loop prediction during a run of missing samples. The seed-0 turning trial puts \(98\%\) of the gimbal's squared error in that run, and the covariance plot shows the filter losing information on the same interval. Image noise at \(0.2\,\mathrm{mm}\) is a secondary source. It is large enough to move the RMSE from seed to seed, and too small to move the availability. The constant-velocity model is a third source, but not the one that separates the policies: the mobile RMSE is unchanged by the \(0.188\,\mathrm{m/s}^2\) turn, and during visible samples the fixed gimbal is already near a quarter of a metre. Model error of that size is then integrated, without a correction, for the \(9.4\,\mathrm{s}\) or \(12.6\,\mathrm{s}\) of an outage, which is where a modest velocity error becomes a large position error.
+
+The result is conditional on a known ground plane, a known camera pose, a known static box, a single correctly associated point, and a discrete action set. A pose error would move both \(h\) and the segment test. A missed detection on a geometrically visible target would create outages the planner does not expect, because the planner tests \(\eta\) rather than a detector. The \(1.8\,\mathrm{s}\) horizon and the eight headings cannot represent every path around a larger obstacle. Within those limits, the trials match the split in Section~\ref{sec:dependencies}. Orientation decides whether a clear target remains in the field of view. Depth scales the position error of a target that remains visible. Translation of the camera center is what removes a sight line from the box.
+
+\section{Conclusions}
+The simulation couples a mobile pan/tilt camera, a constant-velocity extended Kalman filter, and a short-horizon choice of base velocity, and it uses that coupling to track one ground target. The projection and its derivative account for the robot and sensor properties that the trials then exercise: position and orientation set the image, linear and angular velocity set the image rate, a centered target hides motion along the ray, and the obstacle enters both the footprint constraint and the line-of-sight test. In the turning scenario the mobile policy held availability at \(100\%\) and mean position RMSE at \(0.079\,\mathrm{m}\), against \(69.9\%\) and \(1.129\,\mathrm{m}\) for a fixed feedback gimbal, with \(24.6\,\mathrm{m}\) of mean travel. The same order appears in clear space and behind the box, and the paired comparison favors the mobile policy in all eight seeds of each scenario. Extending the study means putting error in the pose and in the map, lengthening the feasible paths beyond nine constant velocities, and replacing the point target with a detector that can fail while the geometry says the target is visible.
+
+\begin{spacing}{1}
+\setlength{\parskip}{0.35em}
+\begin{thebibliography}{9}
+\bibitem{midterm}
+S. Liu, ``PT camera: ECE 5240 midterm project,'' GitHub, 2026. [Online]. Available: \url{https://github.com/SxLiu9/MidtermProject}
+
+\bibitem{assignment}
+Cornell University, ``Robot Perception final project,'' ECE 5240 course handout, Ithaca, NY, USA, 2026.
+
+\bibitem{hartley}
+R. Hartley and A. Zisserman, \emph{Multiple View Geometry in Computer Vision}, 2nd~ed. Cambridge, U.K.: Cambridge Univ. Press, 2004.
+
+\bibitem{chaumette}
+F. Chaumette and S. Hutchinson, ``Visual servo control, Part I: Basic approaches,'' \emph{IEEE Robot. Autom. Mag.}, vol.~13, no.~4, pp.~82--90, Dec. 2006.
+
+\bibitem{welch}
+G. Welch and G. Bishop, ``An introduction to the Kalman filter,'' Dept. Comput. Sci., Univ. North Carolina at Chapel Hill, Chapel Hill, NC, USA, Tech. Rep. TR~95-041, 1995.
+
+\bibitem{thrun}
+S. Thrun, W. Burgard, and D. Fox, \emph{Probabilistic Robotics}. Cambridge, MA, USA: MIT Press, 2005.
+
+\bibitem{implementation}
+S. Liu, ``Active visual tracking with a mobile pan/tilt camera,'' GitHub, 2026. [Online]. Available: \url{https://github.com/SxLiu9/Robot-Finale-Project}
+\end{thebibliography}
+\end{spacing}
+\end{document}
